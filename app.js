@@ -303,7 +303,7 @@ function show(q, conf, extraNote) {
   const notes = [q.note ? '⚠ ' + q.note : '', extraNote || ''].filter(Boolean);
   $('note').hidden = !notes.length; $('note').textContent = notes.join('\n');
   const ansText = q.choices[String(q.answer)];
-  $('answer').textContent = `เฉลย: ข้อ ${q.answer}` + (ansText ? ` — ${ansText}` : '');
+  $('answer').textContent = q.answer == null ? 'ต้นฉบับไม่ได้ระบุเฉลยข้อนี้' : `เฉลย: ข้อ ${q.answer}` + (ansText ? ` — ${ansText}` : '');
   $('qtext').textContent = q.question || '(โจทย์เป็นรูปภาพ — ดูภาพต้นฉบับด้านล่าง)';
   $('choices').innerHTML = Object.entries(q.choices).map(([k, v]) =>
     `<li value="${k}" class="${k == q.answer ? 'correct' : ''}">${esc(v || '(รูปภาพ)')}</li>`).join('');
