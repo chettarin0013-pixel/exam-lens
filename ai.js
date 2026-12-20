@@ -1,0 +1,94 @@
+// AI helper (Gemini by default). Loaded as a module; exposes window.ExamAI.
+// Two jobs:
+//   pick(image, candidates)  -> which database question is in the photo (no web search)
+//   solve(image)             -> answer a question that is not in the database (may use Google Search)
+import { GoogleGenAI } from './vendor/genai.mjs';
+
+let client = null, clientKey = '';
+function ai(key) {
+  if (!client || clientKey !== key) { client = new GoogleGenAI({ apiKey: key }); clientKey = key; }
+  return client;
+}
+
+function imgPart(dataUrl) {
+  const [head, data] = dataUrl.split(',');
+  return { inlineData: { mimeType: head.slice(5, head.indexOf(';')), data } };
+}
+
+function friendlyError(e) {
+  const m = String(e && (e.message || e));
+  if (/429|RESOURCE_EXHAUSTED|quota/i.test(m)) return { code: 'quota', message: 'โควตาฟรีของ Gemini เต็มชั่วคราว — รอสักครู่แล้วระบบจะลองใหม่เอง' };
+  if (/API key|401|403|PERMISSION_DENIED|API_KEY_INVALID/i.test(m)) return { code: 'key', message: 'API key ไม่ถูกต้อง — ตรวจ key ในเมนู ⚙' };
+  if (/Failed to fetch|NetworkError|network/i.test(m)) return { code: 'net', message: 'ไม่มีอินเทอร์เน็ต — ใช้ฐานข้อมูลในเครื่องต่อไป' };
+  return { code: 'other', message: 'AI ตอบไม่สำเร็จ: ' + m.slice(0, 120) };
+}
+
+const PICK_SCHEMA = {
+  type: 'object',
+  properties: {
+    choice: { type: 'string', description: 'id ของข้อที่ตรงกับภาพ หรือ NONE ถ้าไม่มีข้อใดตรง' },
+    reason: { type: 'string' },
+  },
+  required: ['choice', 'reason'],
+};
+
+async function pick({ key, model, image, candidates }) {
+  const parts = [
+    imgPart(image),
+    { text:
+      'ภาพแรกคือภาพถ่ายข้อสอบจากกล้อง ข้อที่ผู้ใช้ต้องการอยู่กลางภาพ\n' +
+      'ด้านล่างคือข้อสอบในฐานข้อมูลที่อาจตรงกัน (บางข้อโจทย์เขียนเหมือนกันแต่รูปต่างกัน ให้เทียบรูปด้วย)\n' +
+      'ตอบว่า id ไหนตรงกับข้อกลางภาพ ถ้าไม่มีข้อใดตรงจริง ๆ ให้ตอบ NONE' },
+  ];
+  for (const c of candidates) {
+    parts.push({ text: `--- id: ${c.id}\nโจทย์: ${c.question || '(เป็นรูป)'}\nตัวเลือก: ${Object.entries(c.choices).map(([k, v]) => k + ') ' + (v || '(รูป)')).join('  ')}` });
+    if (c.imageData) parts.push(imgPart(c.imageData));
+  }
+  try {
+    const r = await ai(key).models.generateContent({
+      model, contents: [{ role: 'user', parts }],
+      config: { responseMimeType: 'application/json', responseJsonSchema: PICK_SCHEMA },
+    });
+    const out = JSON.parse(r.text);
+    return { ok: true, choice: String(out.choice || 'NONE').trim(), reason: out.reason || '' };
+  } catch (e) { return { ok: false, ...friendlyError(e) }; }
+}
+
+async function solve({ key, model, image, ocrText, webSearch }) {
+  const prompt =
+    'ภาพนี้คือข้อสอบวิชาวิศวกรรมที่ถ่ายจากกล้อง ข้อที่ต้องการอยู่กลางภาพ\n' +
+    (ocrText ? `ข้อความที่ OCR อ่านได้ (อาจผิดบางตัวอักษร):\n${ocrText.slice(0, 1500)}\n\n` : '') +
+    'ช่วยแก้โจทย์ข้อกลางภาพ แล้วตอบเป็นภาษาไทย ตามรูปแบบนี้เท่านั้น:\n' +
+    'โจทย์: <พิมพ์โจทย์ใหม่ให้ถูกต้อง>\n' +
+    'ตัวเลือก: <ตัวเลือกทั้งหมด ถ้ามี คั่นด้วย | >\n' +
+    'คำตอบ: <หมายเลขตัวเลือกที่ถูก ตามด้วยข้อความของตัวเลือกนั้น>\n' +
+    'ความมั่นใจ: <สูง/กลาง/ต่ำ>\n' +
+    'วิธีคิด: <อธิบายสั้น ๆ 2-6 บรรทัด ถ้าเป็นโจทย์คำนวณให้แสดงขั้นตอน>\n' +
+    (webSearch ? 'ค้น Google เฉพาะเมื่อต้องใช้ข้อเท็จจริงที่ไม่แน่ใจ' : '');
+  try {
+    const r = await ai(key).models.generateContent({
+      model,
+      contents: [{ role: 'user', parts: [imgPart(image), { text: prompt }] }],
+      config: webSearch ? { tools: [{ googleSearch: {} }] } : {},
+    });
+    const text = r.text || '';
+    // split "label: value" sections (value may span several lines)
+    const sec = {}; let cur = null;
+    for (const line of text.split('\n')) {
+      const m = line.match(/^\s*[*#\s]*(โจทย์|ตัวเลือก|คำตอบ|ความมั่นใจ|วิธีคิด)[*\s]*[:：]\s*(.*)$/);
+      if (m) { cur = m[1]; sec[cur] = m[2].replace(/\*+$/, ''); }
+      else if (cur) sec[cur] += '\n' + line;
+    }
+    const get = label => (sec[label] || '').trim();
+    const cand = r.candidates && r.candidates[0];
+    const chunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
+    const sources = chunks.map(c => c.web).filter(Boolean).map(w => ({ title: w.title || w.uri, uri: w.uri }));
+    return {
+      ok: true,
+      question: get('โจทย์'), choices: get('ตัวเลือก'), answer: get('คำตอบ'),
+      confidence: get('ความมั่นใจ'), reasoning: get('วิธีคิด'), raw: text, sources,
+    };
+  } catch (e) { return { ok: false, ...friendlyError(e) }; }
+}
+
+window.ExamAI = { pick, solve };

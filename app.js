@@ -3,7 +3,9 @@ const $ = id => document.getElementById(id);
 const S = {
   db: null, matcher: null, worker: null, busy: false, locked: false,
   prevSmall: null, stableSince: 0, lastOcrSmall: null, lastTry: 0,
-  current: null, settings: Object.assign({ threshold: 45, subject: '' }, JSON.parse(localStorage.getItem('settings') || '{}')),
+  current: null, aiCooldownUntil: 0, aiMatcher: null,
+  aiDb: JSON.parse(localStorage.getItem('aiAnswers') || '[]'),
+  settings: Object.assign({ threshold: 45, subject: '', aiOn: true, webSearch: true, aiModel: 'gemini-3.8-flash' }, JSON.parse(localStorage.getItem('settings') || '{}')),
   log: JSON.parse(localStorage.getItem('researchLog') || '[]'),
 };
 const MOTION = 7;          // mean pixel diff that counts as movement
@@ -26,7 +28,15 @@ async function boot() {
   setStatus('กำลังโหลดฐานข้อมูล…');
   S.db = await (await fetch('data/db.json')).json();
   S.matcher = new ExamMatcher.Matcher(S.db);
+  S.byText = new Map();
+  for (const q of S.db) {
+    if (!q.question) continue;
+    const k = q.subject + '|' + ExamMatcher.norm(q.question);
+    if (!S.byText.has(k)) S.byText.set(k, []);
+    S.byText.get(k).push(q);
+  }
   fillSubjects();
+  rebuildAiMatcher();
   setStatus('กำลังโหลดตัวอ่านภาษาไทย…');
   S.worker = await Tesseract.createWorker(['tha', 'eng'], 1, {
     workerPath: 'vendor/worker.min.js', corePath: 'vendor/core', langPath: 'lang', gzip: true,
@@ -115,6 +125,14 @@ function guideCrop() {
   return { sx, sy, sw: gr.width / scale, sh: gr.height / scale };
 }
 
+// colour JPEG of the guide area, sent to AI only when needed
+function photoFor(sx, sy, sw, sh) {
+  const c = document.createElement('canvas'), k = Math.min(1, 1600 / sw);
+  c.width = Math.round(sw * k); c.height = Math.round(sh * k);
+  c.getContext('2d').drawImage($('video'), sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.85);
+}
+
 async function readFrame(g) {
   S.busy = true; S.lastOcrSmall = g; S.lastTry = performance.now();
   setDot(S.current ? 'ok' : '', true);
@@ -134,7 +152,7 @@ async function readFrame(g) {
     $('ocrText').textContent = data.text;
     const ms = Math.round(performance.now() - t0);
     const cands = S.matcher.match({ text: data.text, lines }, { subject: S.settings.subject });
-    decide(cands, ms, data.text);
+    await decide(cands, ms, data.text, photoFor(sx, sy, sw, sh));
   } catch (e) {
     setStatus('อ่านภาพไม่สำเร็จ: ' + e.message);
   } finally {
@@ -142,64 +160,201 @@ async function readFrame(g) {
   }
 }
 
-function decide(cands, ms, text) {
+const AI_COOLDOWN_MS = 20000;
+function aiReady() {
+  return !!(S.settings.aiOn && localStorage.getItem('aiKey') && window.ExamAI && navigator.onLine &&
+    Date.now() > S.aiCooldownUntil);
+}
+function aiArgs() { return { key: localStorage.getItem('aiKey'), model: S.settings.aiModel || 'gemini-3.8-flash' }; }
+function aiFailed(r) {
+  S.aiCooldownUntil = Date.now() + (r.code === 'quota' ? 60000 : AI_COOLDOWN_MS);
+  setStatus('🤖 ' + r.message);
+  setDot(S.current ? 'warn' : 'bad');
+}
+async function imageAsDataUrl(src) {
+  const blob = await (await fetch(src)).blob();
+  return new Promise(res => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.readAsDataURL(blob); });
+}
+
+async function decide(cands, ms, text, photo) {
   const th = S.settings.threshold / 100;
   const best = cands[0];
+  const base = { ms, chars: text.length, manual: false };
   // same wording, different figure (common in drawing questions): text alone cannot decide
-  const twins = best ? cands.filter(c => c !== best && best.confidence - c.confidence < 0.03 &&
-    ExamMatcher.norm(c.q.question) === ExamMatcher.norm(best.q.question)) : [];
-  if (best && best.confidence >= th) {
+  // (there can be ~20 of them, more than the matcher's top list, so look them up by text)
+  let twins = [];
+  if (best && best.q.question) {
+    const same = S.byText.get(best.q.subject + '|' + ExamMatcher.norm(best.q.question)) || [];
+    // only matters if the look-alikes have a different answer
+    const differs = same.some(q => q !== best.q && (q.answer !== best.q.answer || JSON.stringify(q.choices) !== JSON.stringify(best.q.choices)));
+    if (differs) twins = same.filter(q => q !== best.q).map(q => ({ q, idx: -1, confidence: best.confidence }));
+  }
+
+  // 1) clear match in the database
+  if (best && best.confidence >= th && !twins.length) {
     show(best.q, best.confidence);
     showCands(cands.slice(1, 4));
-    setDot(twins.length ? 'warn' : 'ok');
-    setStatus(twins.length
-      ? `⚠ มี ${twins.length + 1} ข้อที่โจทย์เหมือนกันแต่รูปต่างกัน — เทียบรูปให้ตรง หรือแตะเลือกข้อด้านล่าง`
-      : `จับคู่ได้ใน ${(ms / 1000).toFixed(1)} วินาที`);
-    $('note').hidden = !twins.length && !best.q.note;
-    if (twins.length) $('note').textContent = `⚠ มีข้อที่โจทย์เหมือนกันแต่รูปต่างกัน (${[best, ...twins].map(c => 'ข้อ ' + c.q.no).join(', ')}) — โปรดเทียบรูปกับข้อสอบ`;
-    addLog({ subject: best.q.subject, no: best.q.no, confidence: best.confidence, ms, manual: false, chars: text.length });
-  } else if (best && best.confidence >= th * 0.6) {
-    // not sure: keep current question, offer candidates
-    showCands(cands.slice(0, 4));
-    setDot('warn');
-    setStatus('ไม่แน่ใจ — แตะเลือกข้อด้านล่าง หรือขยับให้ข้อชัดขึ้น');
-    addLog({ subject: best.q.subject, no: best.q.no, confidence: best.confidence, ms, manual: false, chars: text.length, uncertain: true });
-  } else {
-    if (!S.current) setDot('bad');
-    setStatus(text.trim().length < 15 ? 'ยังไม่เห็นข้อความ — ขยับกล้องให้ใกล้ขึ้น' : 'ไม่พบข้อนี้ในฐานข้อมูล');
-    addLog({ subject: '', no: '', confidence: best ? best.confidence : 0, ms, manual: false, chars: text.length, notFound: true });
+    setDot('ok');
+    setStatus(`จับคู่ได้ใน ${(ms / 1000).toFixed(1)} วินาที`);
+    addLog({ ...base, source: 'db', subject: best.q.subject, no: best.q.no, confidence: best.confidence });
+    return;
   }
+
+  // 2) several look-alike questions, or not sure: let AI compare the photo with the candidates
+  if (best && (twins.length || best.confidence >= th * 0.6)) {
+    const pool = twins.length ? [best, ...twins].slice(0, 24) : cands.slice(0, 4);
+    if (aiReady()) {
+      setDot('warn', true); setStatus('🤖 AI กำลังเทียบภาพกับข้อที่ใกล้เคียง…');
+      const t0 = performance.now();
+      const candidates = await Promise.all(pool.map(async c => ({
+        id: c.q.id, question: c.q.question, choices: c.q.choices,
+        imageData: await imageAsDataUrl(c.q.image).catch(() => null) })));
+      const r = await ExamAI.pick({ ...aiArgs(), image: photo, candidates });
+      const aiMs = Math.round(performance.now() - t0);
+      if (r.ok) {
+        const hit = pool.find(c => c.q.id === r.choice || c.q.id.endsWith('-' + r.choice));
+        if (hit) {
+          show(hit.q, hit.confidence, '🤖 AI ยืนยันจากการเทียบภาพ: ' + r.reason);
+          showCands(pool.filter(c => c !== hit).slice(0, 3));
+          setDot('ok'); setStatus(`AI เลือกข้อที่ตรงแล้ว (${(aiMs / 1000).toFixed(1)} วินาที)`);
+          addLog({ ...base, source: 'ai-pick', subject: hit.q.subject, no: hit.q.no, confidence: hit.confidence, aiMs });
+          return;
+        }
+        // AI says none of them: fall through to solving
+      } else { aiFailed(r); }
+    }
+    if (!aiReady()) {
+      // no AI: best guess + candidates, as before
+      if (best.confidence >= th) {
+        show(best.q, best.confidence, twins.length ? `⚠ มี ${pool.length} ข้อที่โจทย์เหมือนกันแต่รูปต่างกัน — โปรดเทียบรูปกับข้อสอบ หรือแตะเลือกข้อที่ตรงทางซ้าย` : '');
+        showCands(twins.length ? pool.slice(1, 12) : cands.slice(1, 4));
+      } else showCands(cands.slice(0, 4));
+      setDot('warn');
+      if (!S.aiCooldownUntil || Date.now() > S.aiCooldownUntil)
+        setStatus(twins.length ? '⚠ มีหลายข้อที่โจทย์เหมือนกัน — เทียบรูป หรือแตะเลือกข้อด้านล่าง' : 'ไม่แน่ใจ — แตะเลือกข้อด้านล่าง หรือขยับให้ข้อชัดขึ้น');
+      addLog({ ...base, source: 'db', subject: best.q.subject, no: best.q.no, confidence: best.confidence, uncertain: true });
+      return;
+    }
+  }
+
+  // 3) not in the database
+  if (text.trim().length < 15) {
+    if (!S.current) setDot('bad');
+    setStatus('ยังไม่เห็นข้อความ — ขยับกล้องให้ใกล้ขึ้น');
+    return;
+  }
+  // 3a) answered by AI before?
+  if (S.aiMatcher) {
+    const prev = S.aiMatcher.match({ text })[0];
+    if (prev && prev.confidence >= th) {
+      showAi(prev.q, 'ใช้คำตอบจาก AI ที่บันทึกไว้แล้ว');
+      addLog({ ...base, source: 'ai-cache', subject: 'AI', no: prev.q.id, confidence: prev.confidence });
+      return;
+    }
+  }
+  // 3b) ask AI to solve it
+  if (aiReady()) {
+    setDot('warn', true); setStatus('🤖 ไม่พบในฐานข้อมูล — AI กำลังวิเคราะห์โจทย์…');
+    const t0 = performance.now();
+    const r = await ExamAI.solve({ ...aiArgs(), image: photo, ocrText: text, webSearch: S.settings.webSearch });
+    const aiMs = Math.round(performance.now() - t0);
+    if (r.ok && (r.answer || r.raw)) {
+      const entry = saveAiAnswer(r, text);
+      showAi(entry, `AI ตอบใน ${(aiMs / 1000).toFixed(1)} วินาที`);
+      addLog({ ...base, source: 'ai-solve', subject: 'AI', no: entry.id, confidence: 0, aiMs });
+      return;
+    }
+    if (!r.ok) aiFailed(r);
+    return;
+  }
+  if (!S.current) setDot('bad');
+  setStatus(localStorage.getItem('aiKey') ? 'ไม่พบข้อนี้ในฐานข้อมูล (AI ยังไม่พร้อม)' : 'ไม่พบข้อนี้ในฐานข้อมูล — เปิดโหมด AI ได้ในเมนู ⚙');
+  addLog({ ...base, source: 'db', subject: '', no: '', confidence: best ? best.confidence : 0, notFound: true });
+}
+
+// ---------- AI answers kept on this tablet ----------
+function rebuildAiMatcher() {
+  S.aiMatcher = S.aiDb.length ? new ExamMatcher.Matcher(S.aiDb) : null;
+}
+function saveAiAnswer(r, ocrText) {
+  const choices = {};
+  (r.choices || '').split('|').map(x => x.trim()).filter(Boolean).forEach((c, i) => { choices[String(i + 1)] = c; });
+  const entry = {
+    id: 'ai-' + Date.now(), source: 'ai', subject: 'คำตอบจาก AI', topic: '', no: 'AI',
+    question: r.question || ocrText.slice(0, 300), choices, answerText: r.answer || '(ดูคำอธิบาย)',
+    reasoning: r.reasoning || (r.answer ? '' : r.raw), aiConfidence: r.confidence, sources: r.sources || [],
+    time: new Date().toISOString(), review: null,
+  };
+  S.aiDb.push(entry);
+  localStorage.setItem('aiAnswers', JSON.stringify(S.aiDb));
+  rebuildAiMatcher();
+  return entry;
 }
 
 // ---------- display ----------
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
-function show(q, conf) {
+function show(q, conf, extraNote) {
   S.current = q;
   $('empty').hidden = true; $('card').hidden = false;
+  $('card').className = 'db'; $('aiBox').hidden = true;
   $('title').textContent = `${q.subject} · ข้อ ${q.no}`;
   $('conf').textContent = conf != null ? Math.round(conf * 100) + '%' : 'เลือกเอง';
   $('meta').textContent = `${q.subject} · ${q.topic} · ข้อที่ ${q.no}`;
-  $('note').hidden = !q.note; $('note').textContent = q.note ? '⚠ ' + q.note : '';
+  const notes = [q.note ? '⚠ ' + q.note : '', extraNote || ''].filter(Boolean);
+  $('note').hidden = !notes.length; $('note').textContent = notes.join('\n');
   const ansText = q.choices[String(q.answer)];
   $('answer').textContent = `เฉลย: ข้อ ${q.answer}` + (ansText ? ` — ${ansText}` : '');
   $('qtext').textContent = q.question || '(โจทย์เป็นรูปภาพ — ดูภาพต้นฉบับด้านล่าง)';
   $('choices').innerHTML = Object.entries(q.choices).map(([k, v]) =>
     `<li value="${k}" class="${k == q.answer ? 'correct' : ''}">${esc(v || '(รูปภาพ)')}</li>`).join('');
-  $('qimg').src = q.image;
+  $('qimg').src = q.image; $('qimg').hidden = false;
   $('main').scrollTop = 0;
 }
 function showCands(list) {
   $('cands').innerHTML = '';
+  $('candsBox').hidden = !list.length;
   for (const c of list) {
     const b = document.createElement('button');
     b.innerHTML = `${esc(c.q.subject)} ข้อ ${c.q.no} <small>(${Math.round(c.confidence * 100)}%)</small><br><small>${esc((c.q.question || '(รูปภาพ)').slice(0, 60))}</small>`;
     b.onclick = () => {
       show(c.q, null); setDot('ok');
-      addLog({ subject: c.q.subject, no: c.q.no, confidence: c.confidence, ms: 0, manual: true, chars: 0 });
+      addLog({ source: 'manual', subject: c.q.subject, no: c.q.no, confidence: c.confidence, ms: 0, manual: true, chars: 0 });
     };
     $('cands').appendChild(b);
   }
 }
+
+function showAi(e, status) {
+  S.current = e;
+  $('empty').hidden = true; $('card').hidden = false;
+  $('card').className = 'ai'; $('aiBox').hidden = false;
+  $('title').textContent = '🤖 คำตอบจาก AI (ไม่พบในฐานข้อมูล)';
+  $('conf').textContent = e.aiConfidence ? 'AI มั่นใจ: ' + e.aiConfidence : '';
+  $('meta').textContent = `คำตอบจาก AI · ${new Date(e.time).toLocaleString('th-TH')}`;
+  $('note').hidden = false;
+  $('note').textContent = '⚠ คำตอบนี้มาจาก AI ไม่ใช่เฉลยจากฐานข้อมูล — อาจผิดได้ โปรดตรวจสอบ';
+  $('answer').textContent = 'คำตอบ (AI): ' + e.answerText;
+  $('qtext').textContent = e.question;
+  $('choices').innerHTML = Object.entries(e.choices).map(([k, v]) => `<li value="${k}">${esc(v)}</li>`).join('');
+  $('aiReason').textContent = e.reasoning || '';
+  $('aiSources').innerHTML = e.sources.length ? 'แหล่งอ้างอิง: ' + e.sources.map(x =>
+    `<a href="${esc(x.uri)}" target="_blank" rel="noopener">${esc(x.title)}</a>`).join(' · ') : '';
+  $('aiReview').textContent = e.review === true ? 'คุณตรวจแล้ว: ถูก ✓' : e.review === false ? 'คุณตรวจแล้ว: ผิด ✗' : '';
+  $('qimg').removeAttribute('src'); $('qimg').hidden = true; showCands([]);
+  $('main').scrollTop = 0;
+  setDot('warn');
+  if (status) setStatus(status);
+}
+function reviewAi(ok) {
+  const e = S.current;
+  if (!e || e.source !== 'ai') return;
+  e.review = ok;
+  localStorage.setItem('aiAnswers', JSON.stringify(S.aiDb));
+  addLog({ source: 'review', subject: 'AI', no: e.id, manual: true, review: ok ? 'correct' : 'wrong' });
+  $('aiReview').textContent = ok ? 'คุณตรวจแล้ว: ถูก ✓' : 'คุณตรวจแล้ว: ผิด ✗';
+}
+$('okBtn').onclick = () => reviewAi(true);
+$('badBtn').onclick = () => reviewAi(false);
 
 // ---------- research log ----------
 function addLog(e) {
@@ -209,7 +364,7 @@ function addLog(e) {
   localStorage.setItem('researchLog', JSON.stringify(S.log));
 }
 function exportCsv() {
-  const cols = ['time', 'subject', 'no', 'confidence', 'ms', 'manual', 'uncertain', 'notFound', 'chars'];
+  const cols = ['time', 'source', 'subject', 'no', 'confidence', 'ms', 'aiMs', 'manual', 'uncertain', 'notFound', 'review', 'chars'];
   const rows = [cols.join(',')].concat(S.log.map(e => cols.map(k => {
     const v = e[k] == null ? '' : e[k];
     return /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
@@ -229,13 +384,26 @@ function fillSubjects() {
 }
 $('setBtn').onclick = () => {
   $('th').value = S.settings.threshold; $('thVal').textContent = S.settings.threshold + '%';
-  $('logInfo').textContent = `บันทึกไว้ ${S.log.length} รายการ`;
+  $('logInfo').textContent = `บันทึกไว้ ${S.log.length} รายการ · คำตอบจาก AI ${S.aiDb.length} ข้อ`;
+  $('aiKey').value = localStorage.getItem('aiKey') || '';
+  $('aiOn').checked = S.settings.aiOn; $('webSearch').checked = S.settings.webSearch;
+  $('aiModel').value = S.settings.aiModel;
   $('settings').showModal();
 };
 $('closeSet').onclick = () => $('settings').close();
 $('th').oninput = e => { S.settings.threshold = +e.target.value; $('thVal').textContent = e.target.value + '%'; saveSettings(); };
 $('subjectSel').onchange = e => { S.settings.subject = e.target.value; saveSettings(); };
 $('exportBtn').onclick = exportCsv;
+$('aiKey').onchange = e => { const v = e.target.value.trim(); v ? localStorage.setItem('aiKey', v) : localStorage.removeItem('aiKey'); S.aiCooldownUntil = 0; };
+$('aiOn').onchange = e => { S.settings.aiOn = e.target.checked; saveSettings(); };
+$('webSearch').onchange = e => { S.settings.webSearch = e.target.checked; saveSettings(); };
+$('aiModel').onchange = e => { S.settings.aiModel = e.target.value.trim() || 'gemini-3.8-flash'; saveSettings(); };
+$('aiExportBtn').onclick = () => {
+  const blob = new Blob([JSON.stringify(S.aiDb, null, 1)], { type: 'application/json' });
+  const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
+  a.download = `exam-lens-ai-answers-${new Date().toISOString().slice(0, 10)}.json`; a.click();
+};
+$('aiClearBtn').onclick = () => { if (confirm('ลบคำตอบจาก AI ที่บันทึกไว้ทั้งหมด?')) { S.aiDb = []; localStorage.removeItem('aiAnswers'); rebuildAiMatcher(); } };
 $('clearBtn').onclick = () => { if (confirm('ล้างบันทึกทั้งหมด?')) { S.log = []; localStorage.removeItem('researchLog'); $('logInfo').textContent = 'ล้างแล้ว'; } };
 $('lockBtn').onclick = () => {
   S.locked = !S.locked;

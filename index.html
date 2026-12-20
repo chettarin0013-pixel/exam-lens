@@ -42,7 +42,16 @@
       <div id="answer"></div>
       <h2 id="qtext"></h2>
       <ol id="choices"></ol>
-      <img id="qimg" alt="ภาพต้นฉบับ">
+      <section id="aiBox" hidden>
+        <h3>วิธีคิดของ AI</h3>
+        <div id="aiReason"></div>
+        <div id="aiSources"></div>
+        <div class="review">คำตอบนี้ถูกไหม?
+          <button id="okBtn">✓ ถูก</button><button id="badBtn">✗ ผิด</button>
+          <span id="aiReview"></span>
+        </div>
+      </section>
+      <img id="qimg" alt="">
     </article>
   </main>
 </div>
@@ -55,12 +64,18 @@
   <label>เกณฑ์ความมั่นใจขั้นต่ำ: <b id="thVal"></b>
     <input id="th" type="range" min="20" max="90" step="5">
   </label>
-  <label>โหมดอ่านภาพ
-    <select id="mode">
-      <option value="local">ในเครื่อง (ออฟไลน์)</option>
-      <option value="claude" disabled>Claude API (เร็ว ๆ นี้)</option>
-    </select>
-  </label>
+  <fieldset>
+    <legend>🤖 โหมด AI (ใช้เมื่อหาในฐานข้อมูลไม่เจอ หรือไม่แน่ใจ)</legend>
+    <label class="check"><input id="aiOn" type="checkbox"> เปิดใช้ AI</label>
+    <label>Gemini API key
+      <input id="aiKey" type="password" autocomplete="off" placeholder="วาง key จาก aistudio.google.com">
+    </label>
+    <label class="check"><input id="webSearch" type="checkbox"> ให้ AI ค้น Google ได้</label>
+    <label>รุ่นโมเดล <input id="aiModel" type="text"></label>
+    <div class="small">key เก็บไว้ในแท็บเล็ตเครื่องนี้เท่านั้น ไม่ถูกส่งไปที่ไหนนอกจาก Google ·
+      โควตาฟรีของ Gemini: Google อาจนำข้อมูลที่ส่งไปใช้พัฒนาบริการ ห้ามส่งภาพที่มีข้อมูลส่วนบุคคล</div>
+    <div class="row"><button id="aiExportBtn">ส่งออกคำตอบจาก AI (JSON)</button><button id="aiClearBtn">ลบคำตอบจาก AI</button></div>
+  </fieldset>
   <div class="row">
     <button id="exportBtn">ส่งออกบันทึกวิจัย (CSV)</button>
     <button id="clearBtn">ล้างบันทึก</button>
@@ -74,6 +89,7 @@
 <canvas id="big" hidden></canvas>
 <script src="vendor/tesseract.min.js"></script>
 <script src="matcher.js"></script>
+<script type="module" src="ai.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -50,3 +50,14 @@ dialog .row { display: flex; gap: 8px; margin-top: 12px; } dialog .row button { 
   #camWrap { width: 40%; flex: none; } #candsBox { flex: 1; }
   #status { display: none; }
 }
+
+#card.ai #answer { background: #ffedd5; color: #7c2d12; border-left-color: #ea580c; }
+#aiBox { margin-top: 16px; padding: 14px 16px; background: #fff7ed; border: 1px solid #fed7aa; border-radius: 10px; }
+#aiBox h3 { margin: 0 0 8px; font-size: 18px; color: #9a3412; }
+#aiReason { white-space: pre-wrap; font-size: 18px; line-height: 1.6; }
+#aiSources { margin-top: 10px; font-size: 14px; } #aiSources a { color: #1d4ed8; }
+.review { margin-top: 12px; font-size: 16px; } .review button { margin-left: 8px; padding: 6px 14px; border-radius: 8px;
+  border: 1px solid #d1d5db; background: #fff; font-size: 16px; } #aiReview { margin-left: 8px; color: #6b7280; }
+#note { white-space: pre-line; }
+fieldset { border: 1px solid #374151; border-radius: 10px; margin: 12px 0; padding: 8px 12px; } legend { padding: 0 6px; }
+label.check { display: flex; align-items: center; gap: 8px; } label.check input { width: auto; margin: 0; }
