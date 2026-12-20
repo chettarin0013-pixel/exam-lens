@@ -12,6 +12,8 @@ const MOTION = 7;          // mean pixel diff that counts as movement
 const CHANGE = 9;          // diff from last read frame that counts as a new page/question
 const STABLE_MS = 700;     // how long the frame must be still before reading
 const RETRY_MS = 4000;     // re-read a still frame that did not match
+const RECHECK_MS = 2500;   // re-read a still frame even when matched (catches a page change with no camera move)
+const PIX_CHANGE = 0.006;  // share of guide-area pixels that changed clearly = new content (e.g. next question on a screen)
 
 function setStatus(t) { $('status').textContent = t; }
 function setDot(cls, busy) {
@@ -90,6 +92,34 @@ function smallFrame() {
   for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
   return g;
 }
+// sharper grayscale of just the guide area: small text changes show up here but not in the 96x72 frame
+function guideFrame() {
+  const v = $('video'); if (!v.videoWidth) return null;
+  const { sx, sy, sw, sh } = guideCrop();
+  const w = 240, h = Math.max(20, Math.round(240 * sh / sw));
+  const c = S.gcan || (S.gcan = document.createElement('canvas'));
+  c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(v, sx, sy, sw, sh, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10;
+  return g;
+}
+function pixChange(a, b) {
+  if (!a || !b || a.length !== b.length) return 1;
+  let n = 0;
+  for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 40) n++;
+  return n / a.length;
+}
+// rough text similarity 0..1 (shared trigrams), to tell "same question read again" from a new one
+function textSim(a, b) {
+  const na = ExamMatcher.norm(a), nb = ExamMatcher.norm(b);
+  if (na.length < 12 || nb.length < 12) return na === nb ? 1 : 0;
+  const ga = ExamMatcher.grams(na), gb = ExamMatcher.grams(nb);
+  let k = 0; ga.forEach(x => { if (gb.has(x)) k++; });
+  return k / Math.min(ga.size, gb.size);
+}
+
 function diff(a, b) {
   if (!a || !b) return 255;
   let s = 0;
@@ -107,9 +137,11 @@ function loop() {
       S.stableSince = now;
       if (!S.busy) setStatus('กำลังขยับ… ถือนิ่ง ๆ');
     } else if (!S.busy && !S.locked && now - S.stableSince > STABLE_MS) {
-      const changed = diff(g, S.lastOcrSmall) > CHANGE;
+      const gf = guideFrame();
+      const changed = diff(g, S.lastOcrSmall) > CHANGE || pixChange(gf, S.lastGuide) > PIX_CHANGE;
       const retry = !S.current && now - S.lastTry > RETRY_MS;
-      if (changed || retry) readFrame(g);
+      const recheck = S.current && now - S.lastTry > RECHECK_MS;
+      if (changed || retry || recheck) readFrame(g, gf, !changed && !retry);
     }
   }
   setTimeout(loop, 250);
@@ -139,10 +171,9 @@ function photoFor(sx, sy, sw, sh) {
   return c.toDataURL('image/jpeg', 0.85);
 }
 
-async function readFrame(g) {
-  S.busy = true; S.lastOcrSmall = g; S.lastTry = performance.now();
-  setDot(S.current ? 'ok' : '', true);
-  setStatus('กำลังอ่านข้อความ…');
+async function readFrame(g, gf, quiet) {
+  S.busy = true; S.lastOcrSmall = g; S.lastGuide = gf; S.lastTry = performance.now();
+  if (!quiet) { setDot(S.current ? 'ok' : '', true); setStatus('กำลังอ่านข้อความ…'); }
   const t0 = performance.now();
   try {
     const { sx, sy, sw, sh } = guideCrop();
@@ -158,6 +189,16 @@ async function readFrame(g) {
     $('ocrText').textContent = data.text;
     const ms = Math.round(performance.now() - t0);
     const cands = S.matcher.match({ text: data.text, lines }, { subject: S.settings.subject });
+    // same question as on screen (background re-check, or the AI answer's own page): leave it alone
+    const cur = S.current, best = cands[0];
+    const otherInDb = best && best.q !== cur && best.confidence >= S.settings.threshold / 100;
+    const same = cur && S.currentText != null && textSim(data.text, S.currentText) >= 0.6;
+    if (same && !otherInDb && (quiet || cur.source === 'ai')) return;
+    if (quiet && cur && data.text.trim().length < 15) return;   // blur / glare on a re-check: keep showing
+    if (best && best.q === cur && best.confidence >= S.settings.threshold / 100) {
+      S.currentText = data.text; if (!quiet) { setDot('ok'); setStatus('ยังเป็นข้อเดิม'); } return;
+    }
+    S.readText = data.text;
     await decide(cands, ms, data.text, photoFor(sx, sy, sw, sh));
   } catch (e) {
     setStatus('อ่านภาพไม่สำเร็จ: ' + e.message);
@@ -323,7 +364,7 @@ function saveAiAnswer(r, ocrText) {
 // ---------- display ----------
 function esc(s) { return String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c])); }
 function show(q, conf, extraNote) {
-  S.current = q;
+  S.current = q; S.currentText = S.readText;
   $('empty').hidden = true; $('card').hidden = false;
   $('card').className = 'db'; $('aiBox').hidden = true;
   $('title').textContent = `${q.subject} · ข้อ ${q.no}`;
@@ -363,7 +404,7 @@ function markStale() {
 }
 
 function showAi(e, status) {
-  S.current = e;
+  S.current = e; S.currentText = S.readText;
   $('empty').hidden = true; $('card').hidden = false;
   $('card').className = 'ai'; $('aiBox').hidden = false;
   $('title').textContent = '🤖 คำตอบจาก AI (ไม่พบในฐานข้อมูล)';
