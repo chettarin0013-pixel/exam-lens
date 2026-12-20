@@ -101,11 +101,18 @@ async function solve({ key, model, image, ocrText, webSearch }) {
     'วิธีคิด: <อธิบายสั้น ๆ 2-6 บรรทัด ถ้าเป็นโจทย์คำนวณให้แสดงขั้นตอน>\n' +
     (webSearch ? 'ค้น Google เฉพาะเมื่อต้องใช้ข้อเท็จจริงที่ไม่แน่ใจ' : '');
   try {
-    const r = await ai(key).models.generateContent({
+    const ask = search => ai(key).models.generateContent({
       model,
       contents: [{ role: 'user', parts: [imgPart(image), { text: prompt }] }],
-      config: webSearch ? { tools: [{ googleSearch: {} }] } : {},
+      config: search ? { tools: [{ googleSearch: {} }] } : {},
     });
+    let r;
+    try { r = await ask(webSearch); }
+    catch (e) {
+      // some models / free keys refuse the search tool: answer without it rather than not at all
+      if (webSearch && /search|grounding|tool/i.test(String(e && e.message)) && !/quota|exhausted|429/i.test(String(e && e.message))) r = await ask(false);
+      else throw e;
+    }
     const text = r.text || '';
     // split "label: value" sections (value may span several lines)
     const sec = {}; let cur = null;

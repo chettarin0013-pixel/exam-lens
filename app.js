@@ -161,13 +161,21 @@ async function readFrame(g) {
 }
 
 const AI_COOLDOWN_MS = 20000;
-function aiReady() {
-  return !!(S.settings.aiOn && localStorage.getItem('aiKey') && window.ExamAI && navigator.onLine &&
-    Date.now() > S.aiCooldownUntil);
+function aiReady() { return !aiWhyNot(); }
+// why AI cannot be used right now ('' = ready), shown to the user instead of a vague message
+function aiWhyNot() {
+  if (!S.settings.aiOn) return 'โหมด AI ปิดอยู่ (เปิดได้ในเมนู ⚙)';
+  if (!localStorage.getItem('aiKey')) return 'ยังไม่ได้ใส่ API key (เมนู ⚙)';
+  if (!window.ExamAI) return 'โมดูล AI โหลดไม่สำเร็จ — ปิดแล้วเปิดแอปใหม่';
+  if (!navigator.onLine) return 'ไม่มีอินเทอร์เน็ต';
+  const wait = Math.ceil((S.aiCooldownUntil - Date.now()) / 1000);
+  if (wait > 0) return `AI พักชั่วคราว ${wait} วินาที เพราะครั้งก่อนผิดพลาด: ${S.aiLastError || ''}`;
+  return '';
 }
 function aiArgs() { return { key: localStorage.getItem('aiKey'), model: S.settings.aiModel || 'gemini-3.8-flash' }; }
 function aiFailed(r) {
   S.aiCooldownUntil = Date.now() + (r.code === 'quota' ? 60000 : AI_COOLDOWN_MS);
+  S.aiLastError = r.message;
   setStatus('🤖 ' + r.message);
   setDot(S.current ? 'warn' : 'bad');
 }
@@ -265,10 +273,11 @@ async function decide(cands, ms, text, photo) {
       return;
     }
     if (!r.ok) aiFailed(r);
+    else { setStatus('🤖 AI ตอบกลับมาว่างเปล่า — ลองขยับให้โจทย์ชัดขึ้น'); }
     return;
   }
   if (!S.current) setDot('bad');
-  setStatus(localStorage.getItem('aiKey') ? 'ไม่พบข้อนี้ในฐานข้อมูล (AI ยังไม่พร้อม)' : 'ไม่พบข้อนี้ในฐานข้อมูล — เปิดโหมด AI ได้ในเมนู ⚙');
+  setStatus('ไม่พบข้อนี้ในฐานข้อมูล — ' + aiWhyNot());
   addLog({ ...base, source: 'db', subject: '', no: '', confidence: best ? best.confidence : 0, notFound: true });
 }
 
@@ -394,7 +403,7 @@ $('closeSet').onclick = () => $('settings').close();
 $('th').oninput = e => { S.settings.threshold = +e.target.value; $('thVal').textContent = e.target.value + '%'; saveSettings(); };
 $('subjectSel').onchange = e => { S.settings.subject = e.target.value; saveSettings(); };
 $('exportBtn').onclick = exportCsv;
-$('aiKey').onchange = e => { const v = String(e.target.value).replace(/[^\x21-\x7E]/g, ''); e.target.value = v; v ? localStorage.setItem('aiKey', v) : localStorage.removeItem('aiKey'); S.aiCooldownUntil = 0; };
+$('aiKey').onchange = e => { const v = String(e.target.value).replace(/[^\x21-\x7E]/g, ''); e.target.value = v; v ? localStorage.setItem('aiKey', v) : localStorage.removeItem('aiKey'); S.aiCooldownUntil = 0; S.aiLastError = ''; };
 $('aiOn').onchange = e => { S.settings.aiOn = e.target.checked; saveSettings(); };
 $('webSearch').onchange = e => { S.settings.webSearch = e.target.checked; saveSettings(); };
 $('aiModel').onchange = e => { S.settings.aiModel = e.target.value.trim() || 'gemini-3.8-flash'; saveSettings(); };
