@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#111827">
+<title>Exam Lens</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+  <header id="bar">
+    <span id="dot" class="dot"></span>
+    <span id="title">กำลังเตรียมระบบ…</span>
+    <span id="conf"></span>
+    <button id="lockBtn" class="icon" title="ล็อกข้อ">🔓</button>
+    <button id="setBtn" class="icon" title="ตั้งค่า">⚙</button>
+  </header>
+
+  <aside id="side">
+    <div id="camWrap">
+      <video id="video" playsinline muted autoplay></video>
+      <div id="guide"></div>
+    </div>
+    <div id="status">กำลังเปิดกล้อง…</div>
+    <div id="candsBox">
+      <div class="label">ข้ออื่นที่ใกล้เคียง (แตะเพื่อเลือก)</div>
+      <div id="cands"></div>
+    </div>
+  </aside>
+
+  <main id="main">
+    <div id="empty">
+      <div class="big">📷</div>
+      <div>หันกล้องไปที่ข้อสอบ<br>วางข้อที่ต้องการไว้ <b>กลางกรอบ</b> แล้วถือนิ่ง ๆ</div>
+    </div>
+    <article id="card" hidden>
+      <div id="meta"></div>
+      <div id="note" hidden></div>
+      <div id="answer"></div>
+      <h2 id="qtext"></h2>
+      <ol id="choices"></ol>
+      <img id="qimg" alt="ภาพต้นฉบับ">
+    </article>
+  </main>
+</div>
+
+<dialog id="settings">
+  <h3>ตั้งค่า</h3>
+  <label>วิชาที่ค้นหา
+    <select id="subjectSel"><option value="">ทุกวิชา (อัตโนมัติ)</option></select>
+  </label>
+  <label>เกณฑ์ความมั่นใจขั้นต่ำ: <b id="thVal"></b>
+    <input id="th" type="range" min="20" max="90" step="5">
+  </label>
+  <label>โหมดอ่านภาพ
+    <select id="mode">
+      <option value="local">ในเครื่อง (ออฟไลน์)</option>
+      <option value="claude" disabled>Claude API (เร็ว ๆ นี้)</option>
+    </select>
+  </label>
+  <div class="row">
+    <button id="exportBtn">ส่งออกบันทึกวิจัย (CSV)</button>
+    <button id="clearBtn">ล้างบันทึก</button>
+  </div>
+  <div id="logInfo" class="small"></div>
+  <details><summary>ข้อความที่อ่านได้ล่าสุด (debug)</summary><pre id="ocrText"></pre></details>
+  <div class="row"><button id="closeSet">ปิด</button></div>
+</dialog>
+
+<canvas id="small" width="96" height="72" hidden></canvas>
+<canvas id="big" hidden></canvas>
+<script src="vendor/tesseract.min.js"></script>
+<script src="matcher.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
