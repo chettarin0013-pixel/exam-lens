@@ -125,11 +125,17 @@ function guideCrop() {
   return { sx, sy, sw: gr.width / scale, sh: gr.height / scale };
 }
 
-// colour JPEG of the guide area, sent to AI only when needed
+// colour JPEG of the WHOLE camera frame, sent to AI only when needed.
+// The guide area is outlined in orange, so AI knows which question is wanted but can still
+// read the parts of it that fall outside the box (no need to move the camera).
 function photoFor(sx, sy, sw, sh) {
-  const c = document.createElement('canvas'), k = Math.min(1, 1600 / sw);
-  c.width = Math.round(sw * k); c.height = Math.round(sh * k);
-  c.getContext('2d').drawImage($('video'), sx, sy, sw, sh, 0, 0, c.width, c.height);
+  const v = $('video'), vw = v.videoWidth, vh = v.videoHeight;
+  const c = document.createElement('canvas'), k = Math.min(1, 1600 / Math.max(vw, vh));
+  c.width = Math.round(vw * k); c.height = Math.round(vh * k);
+  const x = c.getContext('2d');
+  x.drawImage(v, 0, 0, c.width, c.height);
+  x.strokeStyle = '#f97316'; x.lineWidth = Math.max(3, c.width / 300);
+  x.strokeRect(sx * k, sy * k, sw * k, sh * k);
   return c.toDataURL('image/jpeg', 0.85);
 }
 
@@ -248,10 +254,15 @@ async function decide(cands, ms, text, photo) {
   }
 
   // 3) not in the database
+  // little or no readable text (question cut off, blurry, or a figure): let AI look at the photo
+  // instead of asking the user to move - but only once per view if AI saw no question there
   if (text.trim().length < 15) {
-    if (!S.current) setDot('bad');
-    setStatus('ยังไม่เห็นข้อความ — ขยับกล้องให้ใกล้ขึ้น');
-    return;
+    const sameView = S.aiNoQuestionView && diff(S.lastOcrSmall, S.aiNoQuestionView) <= CHANGE;
+    if (!aiReady() || sameView) {
+      if (!S.current) setDot('bad');
+      setStatus(sameView ? 'ไม่เห็นโจทย์ในภาพ — หันกล้องไปที่ข้อสอบ' : 'อ่านข้อความไม่ได้ — ' + (aiWhyNot() || 'ขยับกล้องให้ใกล้ขึ้น'));
+      return;
+    }
   }
   // 3a) answered by AI before?
   if (S.aiMatcher) {
@@ -268,6 +279,13 @@ async function decide(cands, ms, text, photo) {
     const t0 = performance.now();
     const r = await ExamAI.solve({ ...aiArgs(), image: photo, ocrText: text, webSearch: S.settings.webSearch });
     const aiMs = Math.round(performance.now() - t0);
+    if (r.ok && r.noQuestion) {
+      S.aiNoQuestionView = S.lastOcrSmall;
+      if (!S.current) setDot('bad');
+      setStatus('🤖 AI ไม่เห็นโจทย์ในภาพ — หันกล้องไปที่ข้อสอบ');
+      return;
+    }
+    S.aiNoQuestionView = null;
     if (r.ok && (r.answer || r.raw)) {
       const entry = saveAiAnswer(r, text);
       showAi(entry, `AI ตอบใน ${(aiMs / 1000).toFixed(1)} วินาที · ${ExamAI.lastModelUsed}`);

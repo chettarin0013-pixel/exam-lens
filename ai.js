@@ -103,7 +103,7 @@ async function pick({ key, model, image, candidates }) {
   const parts = [
     imgPart(image),
     { text:
-      'ภาพแรกคือภาพถ่ายข้อสอบจากกล้อง ข้อที่ผู้ใช้ต้องการอยู่กลางภาพ\n' +
+      'ภาพแรกคือภาพถ่ายข้อสอบจากกล้อง ข้อที่ผู้ใช้ต้องการอยู่ในกรอบสีส้ม (อาจล้นกรอบหรือถูกตัดขอบ)\n' +
       'ด้านล่างคือข้อสอบในฐานข้อมูลที่อาจตรงกัน (บางข้อโจทย์เขียนเหมือนกันแต่รูปต่างกัน ให้เทียบรูปด้วย)\n' +
       'ตอบว่า id ไหนตรงกับข้อกลางภาพ ถ้าไม่มีข้อใดตรงจริง ๆ ให้ตอบ NONE' },
   ];
@@ -138,7 +138,10 @@ function plainMath(t) {
 
 async function solve({ key, model, image, ocrText, webSearch }) {
   const prompt =
-    'ภาพนี้คือข้อสอบวิชาวิศวกรรมที่ถ่ายจากกล้อง ข้อที่ต้องการอยู่กลางภาพ\n' +
+    'ภาพนี้คือข้อสอบที่ถ่ายจากกล้อง ข้อที่ต้องการอยู่ในกรอบสีส้ม (หรือกลางภาพ)\n' +
+    'โจทย์อาจล้นออกนอกกรอบ ถูกตัดขอบ เอียง หรือเบลอ ให้อ่านส่วนที่อยู่นอกกรอบด้วย ' +
+    'ถ้ายังเห็นไม่ครบ ให้อนุมานส่วนที่ขาดจากบริบทแล้วตอบให้ดีที่สุด และบอกในวิธีคิดว่าเห็นโจทย์ไม่ครบตรงไหน\n' +
+    'ถ้าในภาพไม่มีโจทย์ข้อสอบเลย ให้ตอบแค่บรรทัดเดียวว่า คำตอบ: ไม่พบโจทย์\n' +
     (ocrText ? `ข้อความที่ OCR อ่านได้ (อาจผิดบางตัวอักษร):\n${ocrText.slice(0, 1500)}\n\n` : '') +
     'ช่วยแก้โจทย์ข้อกลางภาพ แล้วตอบเป็นภาษาไทย ตามรูปแบบนี้เท่านั้น:\n' +
     'โจทย์: <พิมพ์โจทย์ใหม่ให้ถูกต้อง>\n' +
@@ -172,6 +175,7 @@ async function solve({ key, model, image, ocrText, webSearch }) {
     const cand = r.candidates && r.candidates[0];
     const chunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
     const sources = chunks.map(c => c.web).filter(Boolean).map(w => ({ title: w.title || w.uri, uri: w.uri }));
+    if (/ไม่พบโจทย์/.test(get('คำตอบ')) && !get('โจทย์')) return { ok: true, noQuestion: true };
     return {
       ok: true,
       question: get('โจทย์'), choices: get('ตัวเลือก'), answer: get('คำตอบ'),
