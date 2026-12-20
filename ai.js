@@ -40,7 +40,7 @@ export function cleanKey(k) { return String(k || '').replace(/[^\x21-\x7E]/g, ''
 // small text-only request + list of usable models, for the "ทดสอบ key" button
 async function test({ key, model }) {
   const out = { key: cleanKey(key) };
-  out.keyLooksRight = /^AIza[0-9A-Za-z_\-]{35}$/.test(out.key);
+  out.keyLooksRight = /^AIza[0-9A-Za-z_\-]{35}$/.test(out.key) || /^AQ\.[0-9A-Za-z_.\-]{20,}$/.test(out.key);
   try {
     const r = await ai(out.key).models.generateContent({ model, contents: 'ตอบคำเดียวว่า OK' });
     out.ok = true; out.reply = (r.text || '').trim().slice(0, 40);

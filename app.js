@@ -406,7 +406,7 @@ $('aiTestBtn').onclick = async () => {
   box.textContent = 'กำลังทดสอบ…';
   const r = await ExamAI.test({ key, model: $('aiModel').value.trim() || 'gemini-3.8-flash' });
   const lines = [];
-  lines.push(`key: ${r.key.slice(0, 6)}…${r.key.slice(-4)} (ยาว ${r.key.length} ตัว) ${r.keyLooksRight ? '✓ รูปแบบถูก' : '⚠ รูปแบบไม่เหมือน key ของ Google (ควรขึ้นต้น AIza ยาว 39 ตัว)'}`);
+  lines.push(`key: ${r.key.slice(0, 6)}…${r.key.slice(-4)} (ยาว ${r.key.length} ตัว) ${r.keyLooksRight ? '✓ รูปแบบถูก' : '⚠ รูปแบบไม่เหมือน key ของ Google (ปกติขึ้นต้นด้วย AIza หรือ AQ.)'}`);
   lines.push(r.ok ? `✅ ใช้งานได้ — โมเดลตอบว่า "${r.reply}"` : `❌ ${r.message}`);
   if (r.models) lines.push('รุ่นที่ key นี้ใช้ได้ (แตะเพื่อเลือก): ');
   box.textContent = lines.join('\n');
