@@ -6,6 +6,7 @@ import { GoogleGenAI } from './vendor/genai.mjs';
 
 let client = null, clientKey = '';
 function ai(key) {
+  key = cleanKey(key);
   if (!client || clientKey !== key) { client = new GoogleGenAI({ apiKey: key }); clientKey = key; }
   return client;
 }
@@ -17,10 +18,44 @@ function imgPart(dataUrl) {
 
 function friendlyError(e) {
   const m = String(e && (e.message || e));
-  if (/429|RESOURCE_EXHAUSTED|quota/i.test(m)) return { code: 'quota', message: 'โควตาฟรีของ Gemini เต็มชั่วคราว — รอสักครู่แล้วระบบจะลองใหม่เอง' };
-  if (/API key|401|403|PERMISSION_DENIED|API_KEY_INVALID/i.test(m)) return { code: 'key', message: 'API key ไม่ถูกต้อง — ตรวจ key ในเมนู ⚙' };
-  if (/Failed to fetch|NetworkError|network/i.test(m)) return { code: 'net', message: 'ไม่มีอินเทอร์เน็ต — ใช้ฐานข้อมูลในเครื่องต่อไป' };
-  return { code: 'other', message: 'AI ตอบไม่สำเร็จ: ' + m.slice(0, 120) };
+  const detail = ' [' + m.replace(/\s+/g, ' ').slice(0, 160) + ']';
+  if (/API_KEY_INVALID|API key not valid|API key expired/i.test(m))
+    return { code: 'key', message: 'API key ไม่ถูกต้องหรือหมดอายุ — คัดลอก key ใหม่จาก aistudio.google.com' + detail };
+  if (/not found|404|is not supported for generateContent|NOT_FOUND/i.test(m))
+    return { code: 'model', message: 'ไม่พบรุ่นโมเดลนี้ — กด "ทดสอบ key" ในเมนู ⚙ เพื่อดูรุ่นที่ใช้ได้' + detail };
+  if (/location is not supported|FAILED_PRECONDITION/i.test(m))
+    return { code: 'region', message: 'บัญชีหรือประเทศนี้ใช้โควตาฟรีไม่ได้' + detail };
+  if (/429|RESOURCE_EXHAUSTED|quota/i.test(m))
+    return { code: 'quota', message: 'โควตาฟรีของ Gemini เต็มชั่วคราว — รอสักครู่แล้วระบบจะลองใหม่เอง' + detail };
+  if (/401|403|PERMISSION_DENIED|referer|referrer|blocked/i.test(m))
+    return { code: 'perm', message: 'key นี้ถูกจำกัดสิทธิ์ (เช่น จำกัดเว็บไซต์หรือ API ที่ใช้ได้)' + detail };
+  if (/Failed to fetch|NetworkError|network/i.test(m))
+    return { code: 'net', message: 'เชื่อมต่อ Gemini ไม่ได้ — ตรวจอินเทอร์เน็ต' + detail };
+  return { code: 'other', message: 'AI ตอบไม่สำเร็จ' + detail };
+}
+
+// paste from chat apps can carry spaces / invisible characters
+export function cleanKey(k) { return String(k || '').replace(/[^\x21-\x7E]/g, ''); }
+
+// small text-only request + list of usable models, for the "ทดสอบ key" button
+async function test({ key, model }) {
+  const out = { key: cleanKey(key) };
+  out.keyLooksRight = /^AIza[0-9A-Za-z_\-]{35}$/.test(out.key);
+  try {
+    const r = await ai(out.key).models.generateContent({ model, contents: 'ตอบคำเดียวว่า OK' });
+    out.ok = true; out.reply = (r.text || '').trim().slice(0, 40);
+  } catch (e) { out.ok = false; Object.assign(out, friendlyError(e)); }
+  try {
+    const names = [];
+    const pager = await ai(out.key).models.list();
+    for await (const m of pager) {
+      const n = (m.name || '').replace(/^models\//, '');
+      if (/flash|pro/i.test(n) && !/tts|image|audio|live|embed/i.test(n)) names.push(n);
+      if (names.length > 40) break;
+    }
+    out.models = names;
+  } catch (e) { out.models = null; }
+  return out;
 }
 
 const PICK_SCHEMA = {
@@ -91,4 +126,4 @@ async function solve({ key, model, image, ocrText, webSearch }) {
   } catch (e) { return { ok: false, ...friendlyError(e) }; }
 }
 
-window.ExamAI = { pick, solve };
+window.ExamAI = { pick, solve, test, cleanKey };

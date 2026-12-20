@@ -61,3 +61,6 @@ dialog .row { display: flex; gap: 8px; margin-top: 12px; } dialog .row button { 
 #note { white-space: pre-line; }
 fieldset { border: 1px solid #374151; border-radius: 10px; margin: 12px 0; padding: 8px 12px; } legend { padding: 0 6px; }
 label.check { display: flex; align-items: center; gap: 8px; } label.check input { width: auto; margin: 0; }
+
+button.chip { margin: 4px 4px 0 0; padding: 4px 10px; border-radius: 14px; border: 1px solid #4b5563; background: #1f2937; color: #e5e7eb; font-size: 13px; }
+#aiTestOut { white-space: pre-wrap; font-size: 13px; }

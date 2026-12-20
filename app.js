@@ -394,10 +394,29 @@ $('closeSet').onclick = () => $('settings').close();
 $('th').oninput = e => { S.settings.threshold = +e.target.value; $('thVal').textContent = e.target.value + '%'; saveSettings(); };
 $('subjectSel').onchange = e => { S.settings.subject = e.target.value; saveSettings(); };
 $('exportBtn').onclick = exportCsv;
-$('aiKey').onchange = e => { const v = e.target.value.trim(); v ? localStorage.setItem('aiKey', v) : localStorage.removeItem('aiKey'); S.aiCooldownUntil = 0; };
+$('aiKey').onchange = e => { const v = String(e.target.value).replace(/[^\x21-\x7E]/g, ''); e.target.value = v; v ? localStorage.setItem('aiKey', v) : localStorage.removeItem('aiKey'); S.aiCooldownUntil = 0; };
 $('aiOn').onchange = e => { S.settings.aiOn = e.target.checked; saveSettings(); };
 $('webSearch').onchange = e => { S.settings.webSearch = e.target.checked; saveSettings(); };
 $('aiModel').onchange = e => { S.settings.aiModel = e.target.value.trim() || 'gemini-3.8-flash'; saveSettings(); };
+$('aiTestBtn').onclick = async () => {
+  const box = $('aiTestOut');
+  const key = $('aiKey').value;
+  if (!key) { box.textContent = 'ยังไม่ได้ใส่ key'; return; }
+  if (!window.ExamAI) { box.textContent = 'โมดูล AI ยังโหลดไม่เสร็จ ลองใหม่อีกครั้ง'; return; }
+  box.textContent = 'กำลังทดสอบ…';
+  const r = await ExamAI.test({ key, model: $('aiModel').value.trim() || 'gemini-3.8-flash' });
+  const lines = [];
+  lines.push(`key: ${r.key.slice(0, 6)}…${r.key.slice(-4)} (ยาว ${r.key.length} ตัว) ${r.keyLooksRight ? '✓ รูปแบบถูก' : '⚠ รูปแบบไม่เหมือน key ของ Google (ควรขึ้นต้น AIza ยาว 39 ตัว)'}`);
+  lines.push(r.ok ? `✅ ใช้งานได้ — โมเดลตอบว่า "${r.reply}"` : `❌ ${r.message}`);
+  if (r.models) lines.push('รุ่นที่ key นี้ใช้ได้ (แตะเพื่อเลือก): ');
+  box.textContent = lines.join('\n');
+  if (r.models) for (const n of r.models) {
+    const b = document.createElement('button'); b.textContent = n; b.className = 'chip';
+    b.onclick = () => { $('aiModel').value = n; S.settings.aiModel = n; saveSettings(); box.append('\n→ เลือก ' + n + ' แล้ว กด "ทดสอบ key" อีกครั้ง'); };
+    box.appendChild(b);
+  }
+  if (r.ok) S.aiCooldownUntil = 0;
+};
 $('aiExportBtn').onclick = () => {
   const blob = new Blob([JSON.stringify(S.aiDb, null, 1)], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob);
