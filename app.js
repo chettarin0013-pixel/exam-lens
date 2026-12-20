@@ -174,7 +174,9 @@ function aiWhyNot() {
 }
 function aiArgs() { return { key: localStorage.getItem('aiKey'), model: S.settings.aiModel || 'gemini-3.8-flash' }; }
 function aiFailed(r) {
-  S.aiCooldownUntil = Date.now() + (r.code === 'quota' ? 60000 : AI_COOLDOWN_MS);
+  S.aiCooldownUntil = Date.now() + (r.code === 'quota' ? 60000 : r.code === 'busy' ? 8000 : AI_COOLDOWN_MS);
+  // the answer on screen belongs to the previous question: grey it out and keep retrying this one
+  markStale();
   S.aiLastError = r.message;
   setStatus('🤖 ' + r.message);
   setDot(S.current ? 'warn' : 'bad');
@@ -212,7 +214,7 @@ async function decide(cands, ms, text, photo) {
   if (best && (twins.length || best.confidence >= th * 0.6)) {
     const pool = twins.length ? [best, ...twins].slice(0, 24) : cands.slice(0, 4);
     if (aiReady()) {
-      setDot('warn', true); setStatus('🤖 AI กำลังเทียบภาพกับข้อที่ใกล้เคียง…');
+      setDot('warn', true); setStatus('🤖 AI กำลังเทียบภาพกับข้อที่ใกล้เคียง…'); markStale();
       const t0 = performance.now();
       const candidates = await Promise.all(pool.map(async c => ({
         id: c.q.id, question: c.q.question, choices: c.q.choices,
@@ -262,7 +264,7 @@ async function decide(cands, ms, text, photo) {
   }
   // 3b) ask AI to solve it
   if (aiReady()) {
-    setDot('warn', true); setStatus('🤖 ไม่พบในฐานข้อมูล — AI กำลังวิเคราะห์โจทย์…');
+    setDot('warn', true); setStatus('🤖 ไม่พบในฐานข้อมูล — AI กำลังวิเคราะห์โจทย์…'); markStale();
     const t0 = performance.now();
     const r = await ExamAI.solve({ ...aiArgs(), image: photo, ocrText: text, webSearch: S.settings.webSearch });
     const aiMs = Math.round(performance.now() - t0);
@@ -331,6 +333,15 @@ function showCands(list) {
     };
     $('cands').appendChild(b);
   }
+}
+
+// a new question is in view but its answer is not ready: don't leave the old answer looking current
+function markStale() {
+  if (!S.current || $('card').hidden) return;
+  S.current = null;
+  $('card').classList.add('stale');
+  $('title').textContent = '⏳ กำลังหาคำตอบข้อใหม่… (ที่เห็นด้านขวาคือข้อก่อนหน้า)';
+  $('conf').textContent = '';
 }
 
 function showAi(e, status) {

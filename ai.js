@@ -25,6 +25,8 @@ function friendlyError(e) {
     return { code: 'model', message: 'ไม่พบรุ่นโมเดลนี้ — กด "ทดสอบ key" ในเมนู ⚙ เพื่อดูรุ่นที่ใช้ได้' + detail };
   if (/location is not supported|FAILED_PRECONDITION/i.test(m))
     return { code: 'region', message: 'บัญชีหรือประเทศนี้ใช้โควตาฟรีไม่ได้' + detail };
+  if (isBusy(m))
+    return { code: 'busy', message: 'Gemini มีคนใช้มากชั่วคราว (ลองทุกรุ่นแล้ว) — ระบบจะลองใหม่เองในไม่กี่วินาที' + detail };
   if (/429|RESOURCE_EXHAUSTED|quota/i.test(m))
     return { code: 'quota', message: 'โควตาฟรีของ Gemini เต็มชั่วคราว — รอสักครู่แล้วระบบจะลองใหม่เอง' + detail };
   if (/401|403|PERMISSION_DENIED|referer|referrer|blocked/i.test(m))
@@ -70,6 +72,8 @@ const PICK_SCHEMA = {
 // Free-tier quota is counted per model: when one is full, try the next.
 const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 const isQuota = e => /429|RESOURCE_EXHAUSTED|quota/i.test(String(e && (e.message || e)));
+// overloaded / temporary server trouble: another model usually still answers
+const isBusy = e => /\b50[0234]\b|UNAVAILABLE|overloaded|high demand|INTERNAL|DEADLINE_EXCEEDED/i.test(String(e && (e.message || e)));
 const fullUntil = {};               // model -> time its quota should be free again
 export let lastModelUsed = '';
 async function gen(key, model, req) {
@@ -87,6 +91,7 @@ async function gen(key, model, req) {
     } catch (e) {
       err = e;
       if (isQuota(e)) { fullUntil[tag(m)] = Date.now() + 60000; continue; }
+      if (isBusy(e)) { fullUntil[tag(m)] = Date.now() + 30000; continue; }
       if (m !== model && /not found|404|NOT_FOUND|not supported/i.test(String(e && e.message))) continue; // fallback model not offered to this key
       throw e;
     }
@@ -116,6 +121,21 @@ async function pick({ key, model, image, candidates }) {
   } catch (e) { return { ok: false, ...friendlyError(e) }; }
 }
 
+// in case the model still writes LaTeX: turn the common bits into plain symbols
+function plainMath(t) {
+  const sup = { 0: '⁰', 1: '¹', 2: '²', 3: '³', 4: '⁴', 5: '⁵', 6: '⁶', 7: '⁷', 8: '⁸', 9: '⁹', n: 'ⁿ', '-': '⁻' };
+  return t
+    .replace(/\\[dt]?frac\{([^{}]*)\}\{([^{}]*)\}/g, '($1)/($2)')
+    .replace(/\\sqrt\{([^{}]*)\}/g, '√($1)')
+    .replace(/\^\{?([0-9n-]+)\}?/g, (_, x) => [...x].every(c => sup[c]) ? [...x].map(c => sup[c]).join('') : '^' + x)
+    .replace(/\\times/g, '×').replace(/\\cdot/g, '·').replace(/\\div/g, '÷').replace(/\\pm/g, '±')
+    .replace(/\\(le|leq)\b/g, '≤').replace(/\\(ge|geq)\b/g, '≥').replace(/\\neq\b/g, '≠').replace(/\\approx\b/g, '≈')
+    .replace(/\\(alpha|beta|gamma|delta|theta|lambda|mu|pi|sigma|omega|Delta|Omega)\b/g, (_, g) =>
+      ({ alpha: 'α', beta: 'β', gamma: 'γ', delta: 'δ', theta: 'θ', lambda: 'λ', mu: 'μ', pi: 'π', sigma: 'σ', omega: 'ω', Delta: 'Δ', Omega: 'Ω' })[g])
+    .replace(/\\(text|mathrm|mathbf)\{([^{}]*)\}/g, '$2')
+    .replace(/\\[()\[\]]/g, '').replace(/\$+/g, '').replace(/\\,|\\;|\\!/g, ' ');
+}
+
 async function solve({ key, model, image, ocrText, webSearch }) {
   const prompt =
     'ภาพนี้คือข้อสอบวิชาวิศวกรรมที่ถ่ายจากกล้อง ข้อที่ต้องการอยู่กลางภาพ\n' +
@@ -126,6 +146,7 @@ async function solve({ key, model, image, ocrText, webSearch }) {
     'คำตอบ: <หมายเลขตัวเลือกที่ถูก ตามด้วยข้อความของตัวเลือกนั้น>\n' +
     'ความมั่นใจ: <สูง/กลาง/ต่ำ>\n' +
     'วิธีคิด: <อธิบายสั้น ๆ 2-6 บรรทัด ถ้าเป็นโจทย์คำนวณให้แสดงขั้นตอน>\n' +
+    'เขียนสูตรเป็นข้อความธรรมดา เช่น 7 × 8 = 56 ห้ามใช้ LaTeX หรือเครื่องหมาย $\n' +
     (webSearch ? 'ค้น Google เฉพาะเมื่อต้องใช้ข้อเท็จจริงที่ไม่แน่ใจ' : '');
   try {
     const ask = search => gen(key, model, {
@@ -147,7 +168,7 @@ async function solve({ key, model, image, ocrText, webSearch }) {
       if (m) { cur = m[1]; sec[cur] = m[2].replace(/\*+$/, ''); }
       else if (cur) sec[cur] += '\n' + line;
     }
-    const get = label => (sec[label] || '').trim();
+    const get = label => plainMath(sec[label] || '').trim();
     const cand = r.candidates && r.candidates[0];
     const chunks = (cand && cand.groundingMetadata && cand.groundingMetadata.groundingChunks) || [];
     const sources = chunks.map(c => c.web).filter(Boolean).map(w => ({ title: w.title || w.uri, uri: w.uri }));

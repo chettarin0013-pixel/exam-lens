@@ -64,3 +64,4 @@ label.check { display: flex; align-items: center; gap: 8px; } label.check input 
 
 button.chip { margin: 4px 4px 0 0; padding: 4px 10px; border-radius: 14px; border: 1px solid #4b5563; background: #1f2937; color: #e5e7eb; font-size: 13px; }
 #aiTestOut { white-space: pre-wrap; font-size: 13px; }
+#card.stale { opacity: .35; filter: grayscale(1); }
