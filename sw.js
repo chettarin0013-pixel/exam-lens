@@ -1,6 +1,6 @@
 // App code: network first (updates arrive automatically), cache as offline fallback.
 // Heavy assets (images, OCR data, database): cache first.
-const CACHE = 'exam-lens-v3';
+const CACHE = 'exam-lens-v4';
 const CORE = ['./', 'index.html', 'style.css', 'app.js', 'matcher.js', 'ai.js', 'vendor/genai.mjs',
   'manifest.webmanifest', 'data/db.json', 'vendor/tesseract.min.js', 'vendor/worker.min.js',
   'lang/tha.traineddata.gz', 'lang/eng.traineddata.gz'];

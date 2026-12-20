@@ -67,6 +67,33 @@ const PICK_SCHEMA = {
   required: ['choice', 'reason'],
 };
 
+// Free-tier quota is counted per model: when one is full, try the next.
+const FALLBACK_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+const isQuota = e => /429|RESOURCE_EXHAUSTED|quota/i.test(String(e && (e.message || e)));
+const fullUntil = {};               // model -> time its quota should be free again
+export let lastModelUsed = '';
+async function gen(key, model, req) {
+  const now = Date.now();
+  const order = [model, ...FALLBACK_MODELS.filter(m => m !== model)];
+  const tag = m => m + (req.config && req.config.tools ? '+search' : ''); // search has its own quota
+  const tryList = order.filter(m => !(fullUntil[tag(m)] > now));
+  if (!tryList.length) tryList.push(model);
+  let err;
+  for (const m of tryList) {
+    try {
+      const r = await ai(key).models.generateContent({ ...req, model: m });
+      lastModelUsed = m;
+      return r;
+    } catch (e) {
+      err = e;
+      if (isQuota(e)) { fullUntil[tag(m)] = Date.now() + 60000; continue; }
+      if (m !== model && /not found|404|NOT_FOUND|not supported/i.test(String(e && e.message))) continue; // fallback model not offered to this key
+      throw e;
+    }
+  }
+  throw err;
+}
+
 async function pick({ key, model, image, candidates }) {
   const parts = [
     imgPart(image),
@@ -80,8 +107,8 @@ async function pick({ key, model, image, candidates }) {
     if (c.imageData) parts.push(imgPart(c.imageData));
   }
   try {
-    const r = await ai(key).models.generateContent({
-      model, contents: [{ role: 'user', parts }],
+    const r = await gen(key, model, {
+      contents: [{ role: 'user', parts }],
       config: { responseMimeType: 'application/json', responseJsonSchema: PICK_SCHEMA },
     });
     const out = JSON.parse(r.text);
@@ -101,8 +128,7 @@ async function solve({ key, model, image, ocrText, webSearch }) {
     'วิธีคิด: <อธิบายสั้น ๆ 2-6 บรรทัด ถ้าเป็นโจทย์คำนวณให้แสดงขั้นตอน>\n' +
     (webSearch ? 'ค้น Google เฉพาะเมื่อต้องใช้ข้อเท็จจริงที่ไม่แน่ใจ' : '');
   try {
-    const ask = search => ai(key).models.generateContent({
-      model,
+    const ask = search => gen(key, model, {
       contents: [{ role: 'user', parts: [imgPart(image), { text: prompt }] }],
       config: search ? { tools: [{ googleSearch: {} }] } : {},
     });
@@ -110,7 +136,7 @@ async function solve({ key, model, image, ocrText, webSearch }) {
     try { r = await ask(webSearch); }
     catch (e) {
       // some models / free keys refuse the search tool: answer without it rather than not at all
-      if (webSearch && /search|grounding|tool/i.test(String(e && e.message)) && !/quota|exhausted|429/i.test(String(e && e.message))) r = await ask(false);
+      if (webSearch && (isQuota(e) || /search|grounding|tool/i.test(String(e && e.message)))) r = await ask(false);
       else throw e;
     }
     const text = r.text || '';
@@ -133,4 +159,4 @@ async function solve({ key, model, image, ocrText, webSearch }) {
   } catch (e) { return { ok: false, ...friendlyError(e) }; }
 }
 
-window.ExamAI = { pick, solve, test, cleanKey };
+window.ExamAI = { pick, solve, test, cleanKey, get lastModelUsed() { return lastModelUsed; } };

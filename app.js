@@ -224,7 +224,7 @@ async function decide(cands, ms, text, photo) {
         if (hit) {
           show(hit.q, hit.confidence, '🤖 AI ยืนยันจากการเทียบภาพ: ' + r.reason);
           showCands(pool.filter(c => c !== hit).slice(0, 3));
-          setDot('ok'); setStatus(`AI เลือกข้อที่ตรงแล้ว (${(aiMs / 1000).toFixed(1)} วินาที)`);
+          setDot('ok'); setStatus(`AI เลือกข้อที่ตรงแล้ว (${(aiMs / 1000).toFixed(1)} วินาที · ${ExamAI.lastModelUsed})`);
           addLog({ ...base, source: 'ai-pick', subject: hit.q.subject, no: hit.q.no, confidence: hit.confidence, aiMs });
           return;
         }
@@ -268,7 +268,7 @@ async function decide(cands, ms, text, photo) {
     const aiMs = Math.round(performance.now() - t0);
     if (r.ok && (r.answer || r.raw)) {
       const entry = saveAiAnswer(r, text);
-      showAi(entry, `AI ตอบใน ${(aiMs / 1000).toFixed(1)} วินาที`);
+      showAi(entry, `AI ตอบใน ${(aiMs / 1000).toFixed(1)} วินาที · ${ExamAI.lastModelUsed}`);
       addLog({ ...base, source: 'ai-solve', subject: 'AI', no: entry.id, confidence: 0, aiMs });
       return;
     }
